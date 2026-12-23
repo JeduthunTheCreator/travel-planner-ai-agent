@@ -7,6 +7,7 @@ Trip Planner Capstone (Streamlit-only) with:
 - Feedback loop that boosts POI ranking per destination
 - Faster defaults + visible step trace
 - Nicer itinerary rendering + readable light map
+
 - FIXES:
   1) Dots are smaller and scale nicely (meters + pixel clamps)
   2) Changing "Map: show day" no longer wipes the UI (itinerary render is outside the button)
@@ -23,7 +24,7 @@ import numpy as np
 import pydeck as pdk
 import requests
 import streamlit as st
-from openai import OpenAI
+from anthropic import Anthropic
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
@@ -38,7 +39,7 @@ NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 WIKIVOYAGE_API = "https://en.wikivoyage.org/w/api.php"
 
-DEFAULT_MODEL = "gpt-4.1-mini"
+DEFAULT_MODEL = "claude-haiku-5-5"
 MAX_TOOL_STEPS_DEFAULT = 5  # faster default
 
 MAP_STYLE_LIGHT = "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json"
@@ -102,17 +103,17 @@ def clear_app_state() -> None:
 # ============================================================
 # BYO-key helpers
 # ============================================================
-def get_openai_client() -> OpenAI:
-    key = (st.session_state.get("user_openai_key") or "").strip()
+def get_anthropic_client() -> Anthropic:
+    key = (st.session_state.get("user_anthropic_key") or "").strip()
     if not key:
-        st.error("Please enter your OpenAI API key in the sidebar.")
+        st.error("Please enter your Anthropic API key in the sidebar.")
         st.stop()
-    return OpenAI(api_key=key)
+    return Anthropic(api_key=key)
 
 
 def maybe_clear_key_after_use() -> None:
     if not st.session_state.get("remember_key", True):
-        st.session_state["user_openai_key"] = ""
+        st.session_state["clear_key_next_run"] = True
 
 
 # ============================================================
@@ -234,7 +235,7 @@ def other_days_unchanged(old_itin: Dict[str, Any], new_itin: Dict[str, Any], tar
 # Wikimedia headers (fixes Wikivoyage 403)
 # ============================================================
 def wikimedia_headers(user_agent: str) -> Dict[str, str]:
-    ua = (user_agent or "").strip() or "trip-planner-capstone/1.0 (contact: unknown)"
+    ua = (user_agent or "").strip() or "trip-planner-capstone/1.0 (your-email@example.com)"
     return {"User-Agent": ua, "Accept": "application/json"}
 
 
@@ -506,17 +507,16 @@ def tool_retrieve_guides(city: str, query: str, k: int, user_agent: str, enabled
 # STRICT MODE: required must include every property key
 TOOLS = [
     {
-        "type": "function",
         "name": "search_pois",
         "description": "Find POIs near a city. Returns poi_id, name, category, lat/lon, url. Use poi_id in the itinerary.",
         "strict": True,
-        "parameters": {
+        "input_schema": {
             "type": "object",
             "properties": {
                 "city": {"type": "string"},
                 "interests": {"type": "array", "items": {"type": "string"}},
-                "radius_km": {"type": "number", "minimum": 1, "maximum": 50},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 60},
+                "radius_km": {"type": "number", "description": "Number of kilometers, from 1 to 50"},
+                "limit": {"type": "integer", "description": "Maximum number of POIs to return, from 1 to 60"},
                 "query": {"type": "string"},
             },
             "required": ["city", "interests", "radius_km", "limit", "query"],
@@ -524,17 +524,20 @@ TOOLS = [
         },
     },
     {
-        "type": "function",
         "name": "retrieve_guides",
         "description": "Retrieve relevant Wikivoyage snippets for the city (RAG). Returns chunk_id, source, text, score.",
         "strict": True,
-        "parameters": {
+        "input_schema": {
             "type": "object",
-            "properties": {"city": {"type": "string"}, "query": {"type": "string"}, "k": {"type": "integer", "minimum": 1, "maximum": 10}},
+            "properties": {
+                "city": {"type": "string"},
+                "query": {"type": "string"},
+                "k": {"type": "integer", "description": "Number of snippets, from 1 to 10"},
+            },
             "required": ["city", "query", "k"],
             "additionalProperties": False,
         },
-    },
+    }
 ]
 
 
@@ -553,8 +556,8 @@ def call_tool(name: str, args: Dict[str, Any], *, user_agent: str, tool_state: D
             result = tool_search_pois(
                 city=args["city"],
                 interests=args["interests"],
-                radius_km=float(args["radius_km"]),
-                limit=int(args["limit"]),
+                radius_km=max(1, min(float(args["radius_km"]), 50)),
+                limit=max(1, min(int(args["limit"]), 60)),
                 query=args["query"],
                 user_agent=user_agent,
             )
@@ -571,7 +574,7 @@ def call_tool(name: str, args: Dict[str, Any], *, user_agent: str, tool_state: D
             result = tool_retrieve_guides(
                 city=args["city"],
                 query=args["query"],
-                k=int(args["k"]),
+                k=max(1, min(int(args["k"]), 10)),
                 user_agent=user_agent,
                 enabled=rag_enabled,
             )
@@ -591,7 +594,7 @@ def call_tool(name: str, args: Dict[str, Any], *, user_agent: str, tool_state: D
 
 
 def run_trip_agent(
-    client: OpenAI,
+    client: Anthropic,
     model: str,
     user_prompt: str,
     user_agent: str,
@@ -599,7 +602,7 @@ def run_trip_agent(
     rag_enabled: bool,
     status: Optional[Any] = None,
 ) -> Tuple[str, Dict[str, Any]]:
-    input_items: List[Dict[str, Any]] = [{"role": "user", "content": user_prompt}]
+    messages: List[Dict[str, Any]] = [{"role": "user", "content": user_prompt}]
     tool_state: Dict[str, Any] = {"pois": {}, "chunks": {}, "center": {}}
 
     for step in range(1, max_steps + 1):
@@ -608,33 +611,32 @@ def run_trip_agent(
             status.update(label=f"Model step {step}/{max_steps}", state="running")
             status.write("Calling model…")
 
-        resp = client.responses.create(model=model, tools=TOOLS, input=input_items, store=False)
-        input_items += resp.output
+        resp = client.messages.create(model=model, max_tokens=4096, tools=TOOLS, messages=messages)
+        if resp.stop_reason == "max_tokens":
+            raise RuntimeError("Response was cut off; increase max_tokens.")
+        messages.append({"role": "assistant", "content": resp.content})
 
-        tool_calls = [it for it in resp.output if _item_get(it, "type") == "function_call"]
+        tool_calls = [b for b in resp.content if b.type == "tool_use"]
         if not tool_calls:
             if status is not None:
                 status.update(label="Done", state="complete")
-            return resp.output_text, tool_state
+            return "".join(b.text for b in resp.content if b.type == "text"), tool_state
 
+        tool_results = []
         for tc in tool_calls:
             if status is not None:
-                status.write(f"Tool: `{_item_get(tc,'name','')}`")
-
-            try:
-                args = json.loads(_item_get(tc, "arguments") or "{}")
-            except Exception:
-                args = {}
+                status.write(f"Tool: `{tc.name}`")
 
             output_str = call_tool(
-                _item_get(tc, "name", ""),
-                args,
+                tc.name,
+                tc.input,
                 user_agent=user_agent,
                 tool_state=tool_state,
                 rag_enabled=rag_enabled,
             )
 
-            input_items.append({"type": "function_call_output", "call_id": _item_get(tc, "call_id"), "output": output_str})
+            tool_results.append({"type": "tool_result", "tool_use_id": tc.id, "content": output_str})
+        messages.append({"role": "user", "content": tool_results})
 
     raise RuntimeError("Agent hit max_steps; enable Fast mode, reduce constraints, or increase max_steps.")
 
@@ -820,11 +822,14 @@ st.caption("BYO-key: Your key is stored in this session’s memory only (st.sess
 with st.sidebar:
     st.header("Settings")
 
-    st.subheader("OpenAI (Bring your own key)")
-    st.text_input("OpenAI API key", type="password", key="user_openai_key", help="Starts with sk- ...")
+    st.subheader("Anthropic (Bring your own key)")
+    if st.session_state.pop("clear_key_next_run", False):
+        st.session_state["user_anthropic_key"] = ""
+        
+    st.text_input("Anthropic API key", type="password", key="user_anthropic_key", help="Starts with sk- ...")
     st.checkbox("Remember for this session", value=True, key="remember_key")
     if st.button("Clear key"):
-        st.session_state["user_openai_key"] = ""
+        st.session_state["user_anthropic_key"] = ""
         st.toast("Cleared key")
 
     st.subheader("Persistence")
@@ -883,7 +888,7 @@ with tab1:
 
     if generate_clicked:
         reset_trace()
-        client = get_openai_client()
+        client = get_anthropic_client()
 
         poi_limit = 40 if fast_mode else 30
         rag_k = 4
@@ -1050,7 +1055,7 @@ with tab2:
             refine = st.text_input("Refinement request", value="Make it more outdoorsy, keep evenings chill, and reduce walking.")
             if st.button("Apply refinement"):
                 reset_trace()
-                client = get_openai_client()
+                client = get_anthropic_client()
                 status = st.status("Refining…", expanded=True) if show_steps else None
                 try:
                     refine_prompt = f"""
@@ -1124,7 +1129,7 @@ Existing JSON:
                 )
                 if st.button("Regenerate Day"):
                     reset_trace()
-                    client = get_openai_client()
+                    client = get_anthropic_client()
                     status = st.status("Regenerating…", expanded=True) if show_steps else None
                     try:
                         regen_prompt = f"""
