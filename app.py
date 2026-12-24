@@ -17,8 +17,11 @@ Trip Planner Capstone (Streamlit-only) with:
 import json
 import re
 import time
+import os
+from dotenv import load_dotenv
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
 
 import numpy as np
 import pydeck as pdk
@@ -31,6 +34,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 # ============================================================
 # Config
 # ============================================================
+load_dotenv()
 DATA_DIR = Path("data")
 APP_STATE_PATH = DATA_DIR / "app_state.json"
 FEEDBACK_PATH = DATA_DIR / "feedback.jsonl"
@@ -235,7 +239,7 @@ def other_days_unchanged(old_itin: Dict[str, Any], new_itin: Dict[str, Any], tar
 # Wikimedia headers (fixes Wikivoyage 403)
 # ============================================================
 def wikimedia_headers(user_agent: str) -> Dict[str, str]:
-    ua = (user_agent or "").strip() or "trip-planner-capstone/1.0 (your-email@example.com)"
+    ua = (user_agent or "").strip() or f"trip-planner-capstone/1.0 ({os.getenv('CONTACT_EMAIL')})"
     return {"User-Agent": ua, "Accept": "application/json"}
 
 
@@ -244,7 +248,7 @@ def wikimedia_headers(user_agent: str) -> Dict[str, str]:
 # ============================================================
 @st.cache_data(ttl=24 * 3600)
 def geocode_city(city: str, user_agent: str) -> Optional[Dict[str, Any]]:
-    headers = {"User-Agent": (user_agent or "trip-planner-capstone/1.0 (contact: unknown)")}
+    headers = {"User-Agent": (user_agent or f"trip-planner-capstone/1.0 ({os.getenv('CONTACT_EMAIL')}")}
     params = {"q": city, "format": "json", "limit": 1}
     time.sleep(1.0)  # be polite
     r = requests.get(NOMINATIM_URL, params=params, headers=headers, timeout=20)
@@ -328,7 +332,7 @@ def fetch_pois(city: str, interests: Tuple[str, ...], radius_km: float, limit: i
     last_err = None
     for attempt in range(3):
         try:
-            r = requests.post(OVERPASS_URL, data={"data": q}, timeout=30)
+            r = requests.post(OVERPASS_URL, data={"data": q}, headers={"User-Agent": user_agent}, timeout=30)
             if r.status_code == 429:
                 time.sleep(1.5 * (2 ** attempt))
                 continue
@@ -561,6 +565,7 @@ def call_tool(name: str, args: Dict[str, Any], *, user_agent: str, tool_state: D
                 query=args["query"],
                 user_agent=user_agent,
             )
+            print("search_pois returned", len(result.get("pois", [])), "POIs", result.get("error", ""))
             for p in result.get("pois", []):
                 tool_state.setdefault("pois", {})[p["poi_id"]] = p
 
@@ -589,6 +594,7 @@ def call_tool(name: str, args: Dict[str, Any], *, user_agent: str, tool_state: D
         return out
 
     except Exception as e:
+        print("TOOL ERROR:", name, repr(e))
         trace_event("tool_error", {"name": name, "elapsed_s": round(time.time() - t0, 3), "error": str(e)})
         return json.dumps({"error": str(e)}, ensure_ascii=False)
 
@@ -825,7 +831,6 @@ with st.sidebar:
     st.subheader("Anthropic (Bring your own key)")
     if st.session_state.pop("clear_key_next_run", False):
         st.session_state["user_anthropic_key"] = ""
-        
     st.text_input("Anthropic API key", type="password", key="user_anthropic_key", help="Starts with sk- ...")
     st.checkbox("Remember for this session", value=True, key="remember_key")
     if st.button("Clear key"):

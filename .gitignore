@@ -135,6 +135,7 @@ celerybeat.pid
 *.sage.py
 
 # Environments
+trip-planner-env/
 .env
 .envrc
 .venv
