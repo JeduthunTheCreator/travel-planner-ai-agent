@@ -1,7 +1,6 @@
-# app.py
 """
 Trip Planner Capstone (Streamlit-only) with:
-- Agent + tool calling (OpenAI Responses API)
+- Agent + tool calling (Claude Responses API)
 - Live POIs via OpenStreetMap (Nominatim + Overpass)
 - Optional Wikivoyage RAG (runtime fetch + TF-IDF retrieval)
 - Feedback loop that boosts POI ranking per destination
@@ -21,7 +20,8 @@ import os
 from dotenv import load_dotenv
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-
+from datetime import datetime, timedelta, timezone
+from itertools import zip_longest
 
 import numpy as np
 import pydeck as pdk
@@ -217,6 +217,29 @@ def validate_itinerary_poi_ids(itin: Dict[str, Any], allowed_pois: Dict[str, Any
     return sorted(set(bad))
 
 
+def repair_itinerary(client: Anthropic, model: str, itin: Dict[str, Any], bad: List[str], allowed:Dict[str, Any]) -> Dict[str, Any]:
+    valid_places = [
+        {"poi_id": pid, "name": p.get("name"), "category": p.get("category")}
+        for pid, p in allowed.items()
+    ]
+    prompt = f"""This itinerary uses poi_ids that do not exist: {bad}
+    Replace only those stops with suitable places from VALID PLACES, using the exact poi_id.
+    Keep everything else the same. Return only the full corrected JSON.
+
+    ITINERARY:
+    {json.dumps(itin, ensure_ascii=False)}
+
+    VALID PLACES:
+    {json.dumps(valid_places, ensure_ascii=False)}"""
+
+    resp = client.messages.create(model=model, max_tokens=4096, messages=[{"role": "user", "content": prompt}])
+    if resp.stop_reason == "max_tokens":
+        raise RuntimeError("Response was cut off; increase max_tokens.")
+
+    text = "".join(b.text for b in resp.content if b.type == "text")
+    return extract_json(text)
+
+
 def other_days_unchanged(old_itin: Dict[str, Any], new_itin: Dict[str, Any], target_day: int) -> Tuple[bool, List[int]]:
     old_days = {int(d.get("day")): d for d in (old_itin.get("days") or []) if d.get("day") is not None}
     new_days = {int(d.get("day")): d for d in (new_itin.get("days") or []) if d.get("day") is not None}
@@ -261,14 +284,19 @@ def geocode_city(city: str, user_agent: str) -> Optional[Dict[str, Any]]:
 
 
 INTEREST_TO_TAGS: Dict[str, List[Tuple[str, str]]] = {
-    "outdoors": [("leisure", "park|nature_reserve|garden"), ("tourism", "viewpoint"), ("natural", "peak|wood|spring|beach|cave_entrance")],
+    "outdoors": [("leisure", "park|nature_reserve|garden"), ("tourism", "viewpoint"), ("natural", "peak|spring|beach|cave_entrance")],
     "museums": [("tourism", "museum|gallery")],
     "food": [("amenity", "restaurant|cafe|fast_food")],
     "coffee": [("amenity", "cafe")],
-    "history": [("historic", ".+"), ("tourism", "attraction")],
-    "art": [("tourism", "gallery|museum")],
+    "history": [("historic", "castle|fort|ruins|archaeological_site|monument|palace|ship"), ("tourism", "attraction|museum")],
+    "art": [("tourism", "gallery|artwork"), ("amenity", "arts_centre")],
     "nightlife": [("amenity", "bar|pub|nightclub")],
     "scenic": [("tourism", "viewpoint"), ("natural", "peak")],
+    "shopping": [("amenity", "marketplace"), ("shop", "mall|department_store|books|gift")],
+    "entertainment": [("amenity", "theatre|cinema|arts_centre|music_venue")],
+    "family": [("tourism", "zoo|aquarium|theme_park"), ("leisure", "playground|water_park")],
+    "religious sites": [("amenity", "place_of_worship")],
+    "architecture": [("architect", ".+"), ("building:architecture", ".+"), ("man_made", "tower|bridge")]
 }
 
 DEFAULT_TAGS: List[Tuple[str, str]] = [
@@ -279,34 +307,51 @@ DEFAULT_TAGS: List[Tuple[str, str]] = [
 ]
 
 
-def _merge_tag_filters(pairs: List[Tuple[str, str]]) -> Dict[str, str]:
-    merged: Dict[str, List[str]] = {}
-    for k, v in pairs:
-        merged.setdefault(k, []).append(v)
-    return {k: "|".join(vs) for k, vs in merged.items()}
+def _merge_tag_filters(pairs: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
+    return list(dict.fromkeys(pairs))
 
 
-def _overpass_query(lat: float, lon: float, radius_m: int, tag_filters: Dict[str, str]) -> str:
+FAST_CHANGING = {"restaurant", "cafe", "fast_food", "bar", "pub", "nightclub"}
+NOTABLE_KEYS = {"architect", "building:architecture", "man_made"}
+
+
+def _overpass_query(lat: float, lon: float, radius_m: int, tag_filters: List[Tuple[str, str]]) -> str:
     parts = []
-    for k, v in tag_filters.items():
-        parts.append(f'node(around:{radius_m},{lat},{lon})["{k}"~"{v}"];')
-        parts.append(f'way(around:{radius_m},{lat},{lon})["{k}"~"{v}"];')
-        parts.append(f'relation(around:{radius_m},{lat},{lon})["{k}"~"{v}"];')
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=730)).strftime("%Y-%m-%dT00:00:00Z")
+    for k, v in tag_filters:
+        newer = f'(newer:"{cutoff}")' if k == "shop" or FAST_CHANGING & set(v.split("|")) else ""
+        notable = '["wikidata"]' if k in NOTABLE_KEYS or v == "place_of_worship" else ""
+        for element in ("node", "way", "relation"):
+            parts.append(f'{element}(around:{radius_m},{lat},{lon})["{k}"~"^({v})$"]["name"]{notable}{newer};')
     body = "\n".join(parts)
     return f"""
 [out:json][timeout:35];
 (
 {body}
 );
-out center tags;
+out center meta;
 """
 
 
 def _category_from_tags(tags: Dict[str, str]) -> str:
-    for key in ["tourism", "amenity", "leisure", "historic", "natural"]:
+    for key in ["tourism", "amenity", "leisure", "historic", "natural", "shop"]:
         if key in tags:
             return f"{key}:{tags.get(key)}"
+    if any(key in tags for key in NOTABLE_KEYS):
+        return "architecture"
     return "other"
+
+
+def _balanced_order(pois: List[Dict[str, Any]], interests: Tuple[str, ...]) -> List[Dict[str, Any]]:
+    groups = [[p for p in pois if intr in p["interests"]] for intr in interests]
+    picked = {}
+    for turn in zip_longest(*groups):
+        for p in turn:
+            if p is not None:
+                picked.setdefault(p["poi_id"], p)
+    for p in pois:
+        picked.setdefault(p["poi_id"], p)
+    return list(picked.values())
 
 
 @st.cache_data(ttl=6 * 3600)
@@ -332,7 +377,7 @@ def fetch_pois(city: str, interests: Tuple[str, ...], radius_km: float, limit: i
     last_err = None
     for attempt in range(3):
         try:
-            r = requests.post(OVERPASS_URL, data={"data": q}, headers={"User-Agent": user_agent}, timeout=30)
+            r = requests.post(OVERPASS_URL, data={"data": q}, headers={"User-Agent": user_agent}, timeout=60)
             if r.status_code == 429:
                 time.sleep(1.5 * (2 ** attempt))
                 continue
@@ -365,11 +410,20 @@ def fetch_pois(city: str, interests: Tuple[str, ...], radius_km: float, limit: i
                         "poi_id": poi_id,
                         "name": name,
                         "category": _category_from_tags(tags),
+                        "interests": [
+                            intr for intr in interests
+                            if any(re.fullmatch(v, tags.get(k, "")) for k, v in INTEREST_TO_TAGS.get(intr, []))
+                        ],
+                        "notable": ("wikidata" in tags) + ("wikipedia" in tags),
+                        "last_updated": el.get("timestamp", "")[:10],
                         "lat": float(plat),
                         "lon": float(plon),
                         "url": tags.get("website") or tags.get("url") or "",
                     }
                 )
+
+            out.sort(key=lambda p: (p["notable"], p["last_updated"]), reverse=True)
+            out = _balanced_order(out, interests)
 
             return {"city_key": city_key, "display_name": display_name, "lat": lat, "lon": lon, "pois": out[: max(1, min(limit, 200))], "error": ""}
 
@@ -470,7 +524,7 @@ def rag_retrieve(city: str, query: str, user_agent: str, k: int = 4) -> List[Dic
 # Tools (model calls these)
 # ============================================================
 def tool_search_pois(city: str, interests: List[str], radius_km: float, limit: int, query: str, user_agent: str) -> Dict[str, Any]:
-    data = fetch_pois(city=city, interests=tuple(interests), radius_km=radius_km, limit=limit, user_agent=user_agent)
+    data = fetch_pois(city=city, interests=tuple(interests), radius_km=radius_km, limit=200, user_agent=user_agent)
     city_key = data.get("city_key", city.strip().lower())
     boost = feedback_boost_map(city_key)
 
@@ -485,7 +539,7 @@ def tool_search_pois(city: str, interests: List[str], radius_km: float, limit: i
     for p in pois:
         p["_boost"] = float(boost.get(p["poi_id"], 0.0))
 
-    pois = sorted(pois, key=lambda p: (p["_match"], p["_boost"], p.get("name", "")), reverse=True)
+    pois = sorted(pois, key=lambda p: (p["_match"], p["_boost"]), reverse=True)
     pois = pois[: max(1, min(limit, 60))]
 
     for p in pois:
@@ -543,12 +597,6 @@ TOOLS = [
         },
     }
 ]
-
-
-def _item_get(item: Any, key: str, default: Any = None) -> Any:
-    if isinstance(item, dict):
-        return item.get(key, default)
-    return getattr(item, key, default)
 
 
 def call_tool(name: str, args: Dict[str, Any], *, user_agent: str, tool_state: Dict[str, Any], rag_enabled: bool) -> str:
@@ -883,7 +931,7 @@ with tab1:
     with colB:
         interests = st.multiselect(
             "Interests (drives POI tags)",
-            ["outdoors", "food", "coffee", "museums", "history", "art", "nightlife", "scenic"],
+            ["outdoors", "food", "coffee", "museums", "history", "art", "nightlife", "scenic", "shopping", "entertainment", "family", "religious sites", "architecture"],
             default=["outdoors", "food"],
         )
         constraints = st.text_area("Constraints", value="No early mornings. Prefer 1–2 big activities/day.")
@@ -926,6 +974,7 @@ Hard rules:
 1) You MUST ONLY use POIs you saw from search_pois, referencing them by poi_id.
 2) Output MUST be valid JSON (no markdown, no commentary).
 3) Keep each block (morning/afternoon/evening) to 1–2 items max. Prefer concise "why".
+4) For architecture, prefer widely known landmarks, and say in "why" if a building can only be viewed from outside.
 
 {tool_rules}
 
@@ -970,12 +1019,18 @@ JSON schema:
         try:
             itin = extract_json(raw)
             allowed = dict(tool_state.get("pois", {}))
-            bad = validate_itinerary_poi_ids(itin, allowed)
-            if bad:
-                st.error(f"Itinerary referenced unknown poi_id(s) (not returned by tools): {bad}")
-                st.stop()
             if not allowed:
                 st.error("No POIs were returned by tools. The model may not have called search_pois.")
+                st.stop()
+
+            bad = validate_itinerary_poi_ids(itin, allowed)
+            print("DEBUG found:", len(allowed), "| sample IDs:", list(allowed)[:3], "| bad IDs:", bad)
+            if bad:
+                itin = repair_itinerary(client, model, itin, bad, allowed)
+                bad = validate_itinerary_poi_ids(itin, allowed)
+                print("DEBUG after repair | bad IDs:", bad)
+            if bad:
+                st.error(f"Itinerary referenced unknown poi_id(s) (not returned by tools): {bad}")
                 st.stop()
 
             st.session_state["itinerary"] = itin
@@ -1068,7 +1123,7 @@ You will edit an existing itinerary JSON for: {itin.get("city","")}.
 
 Hard rules:
 - Keep the same JSON schema.
-- You MUST ONLY use poi_id values you have obtained via search_pois.
+- You MUST ONLY use poi_id values already in the Existing JSON or obtained via search_pois.
 - If you need alternatives, call search_pois (keep total calls <= 2 in fast mode).
 - If RAG enabled, you may call retrieve_guides once; if empty/disabled, sources=[] is fine.
 - Output JSON only.
@@ -1103,7 +1158,11 @@ Existing JSON:
 
                     bad = validate_itinerary_poi_ids(itin2, allowed)
                     if bad:
-                        st.error(f"Refined itinerary referenced unknown poi_id(s): {bad}")
+                        itin2 = repair_itinerary(client, model, itin2, bad, allowed)
+                        bad = validate_itinerary_poi_ids(itin2, allowed)
+                        print("DEBUG after repair | bad IDs:", bad)
+                    if bad:
+                        st.error(f" Refined itinerary referenced unknown poi_id(s) (not returned by tools): {bad}")
                         st.stop()
 
                     st.session_state["itinerary"] = itin2
@@ -1146,7 +1205,7 @@ If RAG enabled, you may call retrieve_guides once; if empty/disabled, sources=[]
 
 Hard rules:
 - Keep the same JSON schema.
-- You MUST ONLY use poi_id values you have obtained via search_pois.
+- You MUST ONLY use poi_id values already in the Existing JSON or obtained via search_pois.
 - Output JSON only.
 
 Day-specific request: {day_request}
@@ -1179,7 +1238,11 @@ Existing JSON:
 
                         bad = validate_itinerary_poi_ids(itin3, allowed)
                         if bad:
-                            st.error(f"Day-regenerated itinerary referenced unknown poi_id(s): {bad}")
+                            itin3 = repair_itinerary(client, model, itin3, bad, allowed)
+                            bad = validate_itinerary_poi_ids(itin3, allowed)
+                            print("DEBUG after repair | bad IDs:", bad)
+                        if bad:
+                            st.error(f" Day-regenerated itinerary referenced unknown poi_id(s) (not returned by tools): {bad}")
                             st.stop()
 
                         ok, changed_days = other_days_unchanged(itin, itin3, target_day=int(target_day))
