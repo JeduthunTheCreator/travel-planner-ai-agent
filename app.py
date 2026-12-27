@@ -17,6 +17,8 @@ import json
 import re
 import time
 import os
+import unicodedata
+from difflib import SequenceMatcher
 from dotenv import load_dotenv
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -354,6 +356,102 @@ def _balanced_order(pois: List[Dict[str, Any]], interests: Tuple[str, ...]) -> L
     return list(picked.values())
 
 
+FILLER = {"the", "and", "restaurant", "cafe", "bar"}
+
+
+def _name_words(name: str) -> List[str]:
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    return re.findall(r"[a-z0-9]+", plain.replace("'", ""))
+
+
+def _same_name(a: str, b: str) -> bool:
+    wa, wb = _name_words(a), _name_words(b)
+    if not wa or not wb:
+        return a.strip().lower() == b.strip().lower()
+    if set(wa) <= set(wb) or set(wb) <= set(wa):
+        return True
+    ka, kb = set(wa) - FILLER, set(wb) - FILLER
+    if min(len(ka), len(kb)) >= 2 and len(ka & kb) / min(len(ka), len(kb)) >= 0.75:
+        return True
+    return SequenceMatcher(None, "".join(wa), "".join(wb)).ratio() >= 0.85
+
+
+@st.cache_data(ttl=3600)
+def verify_poi(name: str, lat: float, lon: float) -> str:
+    """Return "open", "closed" or "unknown"."""
+    api_key = os.getenv("GOOGLE_PLACES_API_KEY", "")
+    if not api_key:
+        return "unknown"
+    try:
+        r = requests.post(
+            "https://places.googleapis.com/v1/places:searchText",
+            headers={
+                "X-Goog-Api-Key": api_key,
+                "X-Goog-FieldMask": "places.displayName,places.location,places.businessStatus"
+            },
+            json={
+                "textQuery": name,
+                "locationBias": {"circle": {"center": {"latitude": lat, "longitude": lon}, "radius": 200.0}}
+            },
+            timeout=15
+        )
+        r.raise_for_status()
+        places = r.json().get("places", [])
+    except requests.RequestException as e:
+        print("DEBUG verify_poi:", e)
+        return "unknown"
+
+    # Keep only places within about 300 m away
+    places = [
+        p for p in places
+        if abs(p["location"]["latitude"] - lat) < 0.003 and abs(p["location"]["longitude"] - lon) < 0.005
+    ]
+
+    # Keep only places with the same name
+    places = [p for p in places if _same_name(name, p["displayName"]["text"])]
+    if not places:
+        return "unknown"
+
+    # Translate Google's status
+    status = places[0].get("businessStatus", "")
+    if status == "OPERATIONAL":
+        return "open"
+    if status in ("CLOSED_TEMPORARILY", "CLOSED_PERMANENTLY"):
+        return "closed"
+    return "unknown"
+
+
+def check_itinerary(itin: Dict[str, Any], allowed: Dict[str, Any]) -> Dict[str, str]:
+    """Return {poi_id: "open", "closed", or "unknown"} for every stop."""
+    results = {}
+    for day in itin.get("days", []) or []:
+        for block in ["morning", "afternoon", "evening"]:
+            for item in day.get(block, []) or []:
+                pid = item.get("poi_id")
+                if pid not in allowed or pid in results:
+                    continue
+                place = allowed[pid]
+                results[pid] = verify_poi(place["name"], place["lat"], place["lon"])
+    return results
+
+
+def check_and_replace(client: Anthropic, model: str, itin: Dict[str, Any], allowed: Dict[str, Any]) -> Dict[str, Any]:
+    status = check_itinerary(itin, allowed)
+    closed = [pid for pid, s in status.items() if s == "closed"]
+    if closed:
+        still_ok = {pid: p for pid, p in allowed.items() if pid not in closed}
+        try:
+            fixed = repair_itinerary(client, model, itin, closed, still_ok)
+            if not validate_itinerary_poi_ids(fixed, still_ok):
+                itin = fixed
+                status = check_itinerary(itin, allowed)
+        except Exception as e:
+            print("DEBUG replace failed:", e)
+    for pid, s in status.items():
+        allowed[pid]["status"] = s
+    return itin
+
+
 @st.cache_data(ttl=6 * 3600)
 def fetch_pois(city: str, interests: Tuple[str, ...], radius_km: float, limit: int, user_agent: str) -> Dict[str, Any]:
     geo = geocode_city(city, user_agent=user_agent)
@@ -379,10 +477,13 @@ def fetch_pois(city: str, interests: Tuple[str, ...], radius_km: float, limit: i
         try:
             r = requests.post(OVERPASS_URL, data={"data": q}, headers={"User-Agent": user_agent}, timeout=60)
             if r.status_code == 429:
+                last_err = "Overpass is busy (429)"
                 time.sleep(1.5 * (2 ** attempt))
                 continue
             r.raise_for_status()
             data = r.json()
+            if data.get("remark"):
+                raise RuntimeError(data["remark"])
 
             seen = set()
             out = []
@@ -525,6 +626,9 @@ def rag_retrieve(city: str, query: str, user_agent: str, k: int = 4) -> List[Dic
 # ============================================================
 def tool_search_pois(city: str, interests: List[str], radius_km: float, limit: int, query: str, user_agent: str) -> Dict[str, Any]:
     data = fetch_pois(city=city, interests=tuple(interests), radius_km=radius_km, limit=200, user_agent=user_agent)
+    if data.get("error") or not data.get("pois"):
+        print("DEBUG search error:", repr(data.get("error")), "| city:", city, "| interests:", interests)
+        fetch_pois.clear()
     city_key = data.get("city_key", city.strip().lower())
     boost = feedback_boost_map(city_key)
 
@@ -723,6 +827,14 @@ def render_itinerary_pretty(itin: Dict[str, Any], allowed: Dict[str, Any]) -> No
                     pid = item.get("poi_id", "")
                     why = (item.get("why") or "").strip()
                     st.markdown(f"- **{format_poi(pid, allowed)}**  \n  {why}")
+                    place = allowed.get(pid, {})
+                    category = place.get("category", "")
+                    if place.get("status") == "closed":
+                        st.warning("Google lists this place as closed.")
+                    elif place.get("status") == "unknown" and (
+                        category.split(":")[-1] in FAST_CHANGING or category.startswith("shop:")
+                    ):
+                        st.caption("⚠️ Couldn't confirm this place is open. Check before you go.")
 
         notes = (day.get("notes") or "").strip()
         if notes:
@@ -1017,22 +1129,21 @@ JSON schema:
 
         # Parse/validate and SAVE to session_state
         try:
-            itin = extract_json(raw)
             allowed = dict(tool_state.get("pois", {}))
             if not allowed:
-                st.error("No POIs were returned by tools. The model may not have called search_pois.")
+                st.error("No places found. Try a specific city (for example, Miami instead of Florida) or a larger radius.")
                 st.stop()
 
+            itin = extract_json(raw)
             bad = validate_itinerary_poi_ids(itin, allowed)
-            print("DEBUG found:", len(allowed), "| sample IDs:", list(allowed)[:3], "| bad IDs:", bad)
             if bad:
                 itin = repair_itinerary(client, model, itin, bad, allowed)
                 bad = validate_itinerary_poi_ids(itin, allowed)
-                print("DEBUG after repair | bad IDs:", bad)
             if bad:
                 st.error(f"Itinerary referenced unknown poi_id(s) (not returned by tools): {bad}")
                 st.stop()
 
+            itin = check_and_replace(client, model, itin, allowed)
             st.session_state["itinerary"] = itin
             st.session_state["allowed_pois"] = allowed
             st.session_state["city_key"] = tool_state.get("city_key", city.strip().lower())
@@ -1160,11 +1271,11 @@ Existing JSON:
                     if bad:
                         itin2 = repair_itinerary(client, model, itin2, bad, allowed)
                         bad = validate_itinerary_poi_ids(itin2, allowed)
-                        print("DEBUG after repair | bad IDs:", bad)
                     if bad:
                         st.error(f" Refined itinerary referenced unknown poi_id(s) (not returned by tools): {bad}")
                         st.stop()
 
+                    itin2 = check_and_replace(client, model, itin2, allowed)
                     st.session_state["itinerary"] = itin2
                     st.session_state["allowed_pois"] = allowed
                     st.session_state["center"] = tool_state2.get("center", center_prev)
@@ -1240,7 +1351,6 @@ Existing JSON:
                         if bad:
                             itin3 = repair_itinerary(client, model, itin3, bad, allowed)
                             bad = validate_itinerary_poi_ids(itin3, allowed)
-                            print("DEBUG after repair | bad IDs:", bad)
                         if bad:
                             st.error(f" Day-regenerated itinerary referenced unknown poi_id(s) (not returned by tools): {bad}")
                             st.stop()
@@ -1250,6 +1360,7 @@ Existing JSON:
                             st.error(f"Model changed other day(s) too: {changed_days}. Not applying.")
                             st.stop()
 
+                        itin3 = check_and_replace(client, model, itin3, allowed)
                         st.session_state["itinerary"] = itin3
                         st.session_state["allowed_pois"] = allowed
                         st.session_state["center"] = tool_state3.get("center", center_prev)
