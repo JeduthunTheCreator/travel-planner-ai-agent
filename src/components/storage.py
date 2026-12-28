@@ -1,0 +1,99 @@
+# ============================================================
+# Session state persistence (prevents losing itinerary on reruns/restarts)
+# ============================================================
+import json
+import time
+import streamlit as st
+from config import DATA_DIR, APP_STATE_PATH, FEEDBACK_PATH
+from typing import Any, Dict
+
+def save_app_state() -> None:
+    if not st.session_state.get("autosave_enabled", True):
+        return
+    state = {
+        "itinerary": st.session_state.get("itinerary"),
+        "allowed_pois": st.session_state.get("allowed_pois"),
+        "center": st.session_state.get("center"),
+        "city_key": st.session_state.get("city_key"),
+    }
+    # Only save if we actually have an itinerary
+    if not state["itinerary"] or not state["allowed_pois"]:
+        return
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    APP_STATE_PATH.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+
+
+def load_app_state() -> None:
+    if st.session_state.get("_loaded_app_state"):
+        return
+    st.session_state["_loaded_app_state"] = True
+
+    if "itinerary" in st.session_state and st.session_state.get("itinerary"):
+        return
+
+    if not APP_STATE_PATH.exists():
+        return
+
+    try:
+        state = json.loads(APP_STATE_PATH.read_text(encoding="utf-8"))
+        if isinstance(state, dict) and state.get("itinerary") and state.get("allowed_pois"):
+            st.session_state["itinerary"] = state["itinerary"]
+            st.session_state["allowed_pois"] = state["allowed_pois"]
+            st.session_state["center"] = state.get("center", {}) or {}
+            st.session_state["city_key"] = state.get("city_key", "") or ""
+    except Exception:
+        # If corrupt, ignore
+        return
+
+
+def clear_app_state() -> None:
+    st.session_state.pop("itinerary", None)
+    st.session_state.pop("allowed_pois", None)
+    st.session_state.pop("center", None)
+    st.session_state.pop("city_key", None)
+    if APP_STATE_PATH.exists():
+        try:
+            APP_STATE_PATH.unlink()
+        except Exception:
+            pass
+
+
+# ============================================================
+# Feedback storage + boosts
+# ============================================================
+def append_feedback(event: Dict[str, Any]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    event = dict(event)
+    event["ts"] = time.time()
+    with FEEDBACK_PATH.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+
+def feedback_boost_map(city_key: str) -> Dict[str, float]:
+    """
+    Simple boosting:
+      +0.25 per upvote, -0.35 per downvote (per destination).
+    """
+    if not FEEDBACK_PATH.exists():
+        return {}
+
+    pos, neg = {}, {}
+    for line in FEEDBACK_PATH.read_text(encoding="utf-8").splitlines():
+        try:
+            e = json.loads(line)
+        except Exception:
+            continue
+        if (e.get("city_key") or "") != city_key:
+            continue
+        poi_id = e.get("poi_id")
+        if not poi_id:
+            continue
+        if e.get("vote") == "up":
+            pos[poi_id] = pos.get(poi_id, 0) + 1
+        elif e.get("vote") == "down":
+            neg[poi_id] = neg.get(poi_id, 0) + 1
+
+    boost = {}
+    for poi_id in set(list(pos.keys()) + list(neg.keys())):
+        boost[poi_id] = 0.25 * pos.get(poi_id, 0) - 0.35 * neg.get(poi_id, 0)
+    return boost
