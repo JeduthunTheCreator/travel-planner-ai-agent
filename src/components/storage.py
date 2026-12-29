@@ -4,12 +4,12 @@
 import json
 import time
 import streamlit as st
-from config import DATA_DIR, APP_STATE_PATH, FEEDBACK_PATH
+from config import DATA_DIR, APP_STATE_PATH, FEEDBACK_PATH, LOCAL_SAVE
 from typing import Any, Dict
 
 
 def save_app_state() -> None:
-    if not st.session_state.get("autosave_enabled", True):
+    if not LOCAL_SAVE or not st.session_state.get("autosave_enabled", True):
         return
     state = {
         "itinerary": st.session_state.get("itinerary"),
@@ -27,6 +27,8 @@ def save_app_state() -> None:
 
 
 def load_app_state() -> None:
+    if not LOCAL_SAVE:
+        return
     if st.session_state.get("_loaded_app_state"):
         return
     st.session_state["_loaded_app_state"] = True
@@ -58,7 +60,7 @@ def clear_app_state() -> None:
     st.session_state.pop("matched_place", None)
     st.session_state.pop("trip_start", None)
     st.session_state.pop("city_key", None)
-    if APP_STATE_PATH.exists():
+    if LOCAL_SAVE and APP_STATE_PATH.exists():
         try:
             APP_STATE_PATH.unlink()
         except Exception:

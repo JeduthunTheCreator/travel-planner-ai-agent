@@ -19,7 +19,7 @@ from datetime import date, timedelta
 from typing import List
 from anthropic import Anthropic
 
-from config import DEFAULT_MODEL
+from config import DEFAULT_MODEL, LOCAL_SAVE
 from itinerary import (validate_itinerary_poi_ids,
                        repair_itinerary,
                        extract_json,
@@ -73,12 +73,12 @@ with st.sidebar:
         st.toast("Cleared key")
 
     st.subheader("Persistence")
-    st.checkbox("Autosave itinerary locally (data/app_state.json)", value=True, key="autosave_enabled")
-    cols = st.columns(2)
-    if cols[0].button("Save now"):
-        save_app_state()
-        st.toast("Saved.")
-    if cols[1].button("Clear saved"):
+    if LOCAL_SAVE:
+        st.checkbox("Autosave itinerary locally (data/app_state.json)", value=True, key="autosave_enabled")
+        if st.button("Save now"):
+            save_app_state()
+            st.toast("Saved.")
+    if st.button("Clear saved"):
         clear_app_state()
         st.toast("Cleared.")
 

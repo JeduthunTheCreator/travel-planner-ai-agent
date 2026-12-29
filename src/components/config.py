@@ -1,12 +1,14 @@
 # ============================================================
 # Config
 # ============================================================
+import os
 from dotenv import load_dotenv
 from pathlib import Path
 from typing import Dict, List, Tuple
 
 load_dotenv()
 DATA_DIR = Path("data")
+LOCAL_SAVE = os.getenv("LOCAL_SAVE", "false").lower() == "true"
 APP_STATE_PATH = DATA_DIR / "app_state.json"
 FEEDBACK_PATH = DATA_DIR / "feedback.jsonl"
 
