@@ -14,8 +14,9 @@ Trip Planner Capstone (Streamlit-only) with:
 """
 
 import json
-from typing import List
 import streamlit as st
+from datetime import date, timedelta
+from typing import List
 from anthropic import Anthropic
 
 from config import DEFAULT_MODEL
@@ -112,6 +113,8 @@ with tab1:
     with colA:
         city = st.text_input("Destination city", value="Santa Fe, NM")
         days = st.slider("Trip length (days)", 1, 7, 3)
+        start_date = st.date_input("Start date", value=date.today(), min_value=date.today())
+        end_date = start_date + timedelta(days=days - 1)
         pace = st.selectbox("Pace", ["relaxed", "balanced", "packed"], index=1)
         radius_km = st.slider("POI search radius (km)", 1, 30, 8)
     with colB:
@@ -153,6 +156,7 @@ You are a trip-planning assistant.
 Create a {days}-day itinerary for: {city}
 Pace: {pace}
 Interests: {interests}
+Dates: {start_date:%A %d %B %Y} to {end_date:%A %d %B %Y}
 Constraints: {constraints}
 Notes: {notes}
 
@@ -162,6 +166,7 @@ Hard rules:
 3) Keep each block (morning/afternoon/evening) to 1–2 items max. Prefer concise "why".
 4) For architecture, prefer widely known landmarks, and say in "why" if a building can only be viewed from outside.
 5) In "why" and "notes", write for the traveller. Never mention search results, websites or missing data.
+6) Take the season and day of the week into account, but don't state opening hours.
 
 {tool_rules}
 
@@ -187,7 +192,6 @@ JSON schema:
             st.stop()
         if geo["place_type"] in ("country", "state"):
             st.warning("That's a whole country or state, so the trip is planned around one central point. A specific city works better (for example, Miami instead of Florida).")
-        st.session_state["matched_place"] = geo["display_name"]
 
         status = st.status("Starting…", expanded=True) if show_steps else None
         try:
@@ -213,7 +217,7 @@ JSON schema:
         try:
             allowed = dict(tool_state.get("pois", {}))
             if not allowed:
-                st.error("No places found. Try a specific city (for example, Miami instead of Florida) or a larger radius.")
+                st.error("No matching places found nearby. Try a larger radius or more interests, or wait a minute and try again.")
                 st.stop()
 
             itin = extract_json(raw)
@@ -228,6 +232,7 @@ JSON schema:
             itin = check_and_replace(client, model, itin, allowed)
             itin = attach_sources(itin, tool_state.get("chunks", {}))
             st.session_state["matched_place"] = tool_state.get("display_name") or geo["display_name"]
+            st.session_state["trip_start"] = start_date.isoformat()
             st.session_state["itinerary"] = itin
             st.session_state["allowed_pois"] = allowed
             st.session_state["city_key"] = tool_state.get("city_key", city.strip().lower())

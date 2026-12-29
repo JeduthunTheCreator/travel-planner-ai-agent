@@ -16,6 +16,7 @@ def save_app_state() -> None:
         "allowed_pois": st.session_state.get("allowed_pois"),
         "center": st.session_state.get("center"),
         "matched_place": st.session_state.get("matched_place"),
+        "trip_start": st.session_state.get("trip_start"),
         "city_key": st.session_state.get("city_key"),
     }
     # Only save if we actually have an itinerary
@@ -43,6 +44,7 @@ def load_app_state() -> None:
             st.session_state["allowed_pois"] = state["allowed_pois"]
             st.session_state["center"] = state.get("center", {}) or {}
             st.session_state["matched_place"] = state.get("matched_place", "") or ""
+            st.session_state["trip_start"] = state.get("trip_start", "") or ""
             st.session_state["city_key"] = state.get("city_key", "") or ""
     except Exception:
         # If corrupt, ignore
@@ -54,6 +56,7 @@ def clear_app_state() -> None:
     st.session_state.pop("allowed_pois", None)
     st.session_state.pop("center", None)
     st.session_state.pop("matched_place", None)
+    st.session_state.pop("trip_start", None)
     st.session_state.pop("city_key", None)
     if APP_STATE_PATH.exists():
         try:

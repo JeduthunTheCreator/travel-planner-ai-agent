@@ -129,8 +129,7 @@ def call_tool(name: str, args: Dict[str, Any], *, user_agent: str, tool_state: D
                 tool_state.setdefault("chunks", {})[h["chunk_id"]] = {
                     "chunk_id": h["chunk_id"],
                     "source": title,
-                    "url": f"https://en.wikivoyage.org/wiki/{quote(title.replace(' ', '_'))}",
-                    "text": h.get("text", "")[:300],
+                    "url": f"https://en.wikivoyage.org/wiki/{quote(title.replace(' ', '_'))}"
                 }
             out = json.dumps(result, ensure_ascii=False)
 

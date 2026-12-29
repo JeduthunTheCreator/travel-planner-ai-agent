@@ -9,6 +9,7 @@ import pydeck as pdk
 from config import MAP_STYLE_LIGHT, MAP_STYLE_DARK, FAST_CHANGING
 from typing import Any, Dict, Optional, List
 from pois import format_poi
+from datetime import date, timedelta
 
 
 def render_trace() -> None:
@@ -41,10 +42,15 @@ def render_trace() -> None:
 def render_itinerary_pretty(itin: Dict[str, Any], allowed: Dict[str, Any]) -> None:
     st.subheader(itin.get("title") or "Itinerary")
     st.caption(itin.get("city", ""))
+    trip_start = st.session_state.get("trip_start")
 
     for day in itin.get("days", []) or []:
         dnum = day.get("day")
-        st.markdown(f"### Day {dnum}")
+        heading = f"### Day {dnum}"
+        if trip_start and dnum:
+            day_date = date.fromisoformat(trip_start) + timedelta(days=int(dnum) - 1)
+            heading += f" · {day_date:%A} {day_date.day} {day_date:%B}"
+        st.markdown(heading)
         cols = st.columns(3)
         for i, block in enumerate(["morning", "afternoon", "evening"]):
             with cols[i]:
@@ -70,14 +76,11 @@ def render_itinerary_pretty(itin: Dict[str, Any], allowed: Dict[str, Any]) -> No
             st.caption(notes)
 
         sources = day.get("sources") or []
-        if sources:
-            with st.expander("Sources (RAG)", expanded=False):
-                for s in sources[:6]:
-                    if s.get("url"):
-                        st.markdown(f"- [{s['source']} on Wikivoyage]({s['url']})")
-                        st.caption(s.get("text", "") + "...")
-                    else:
-                        st.markdown(f"- {s.get('source', '')}")
+        links = {s["url"]: s["source"] for s in sources if s.get("url")}
+        if links:
+            with st.expander("Sources", expanded=False):
+                for url, title in links.items():
+                    st.markdown(f"- [{title} on Wikivoyage]({url})")
 
 
 # ============================================================
