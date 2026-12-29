@@ -3,7 +3,7 @@
 # ============================================================
 import json
 from anthropic import Anthropic
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Tuple, Optional
 
 
 def extract_json(text: str) -> Dict[str, Any]:
@@ -65,3 +65,20 @@ def other_days_unchanged(old_itin: Dict[str, Any], new_itin: Dict[str, Any], tar
             changed.append(day_num)
 
     return (len(changed) == 0), sorted(changed)
+
+
+def attach_sources(itin: Dict[str, Any], chunks: Dict[str, Any], old_itin: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    known = {}
+    for day in (old_itin or {}).get("days", []) or []:
+        for s in day.get("sources") or []:
+            known[s.get("chunk_id")] = s
+    known.update(chunks)
+
+    for day in itin.get("days", []) or []:
+        real = []
+        for s in day.get("sources") or []:
+            chunk_id = s.get("chunk_id")
+            if chunk_id in known:
+                real.append(known[chunk_id])
+        day["sources"] = real
+    return itin

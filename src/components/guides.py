@@ -92,6 +92,7 @@ def rag_retrieve(city: str, query: str, user_agent: str, k: int = 4) -> List[Dic
     return [
         {"chunk_id": f"{idx['title']}__{int(j)}", "source": idx["title"], "text": idx["chunks"][int(j)], "score": float(sims[int(j)])}
         for j in topk
+        if sims[int(j)] > 0
     ]
 
 # ============================================================

@@ -15,7 +15,7 @@ from config import (NOMINATIM_URL, OVERPASS_URL, NOTABLE_KEYS, INTEREST_TO_TAGS,
 @st.cache_data(ttl=24 * 3600)
 def geocode_city(city: str, user_agent: str) -> Optional[Dict[str, Any]]:
     headers = {"User-Agent": (user_agent or f"trip-planner-capstone/1.0 ({os.getenv('CONTACT_EMAIL')}")}
-    params = {"q": city, "format": "json", "limit": 1}
+    params = {"q": city, "format": "json", "limit": 1, "accept-language": "en"}
     time.sleep(1.0)  # be polite
     r = requests.get(NOMINATIM_URL, params=params, headers=headers, timeout=20)
     r.raise_for_status()
@@ -23,7 +23,7 @@ def geocode_city(city: str, user_agent: str) -> Optional[Dict[str, Any]]:
     if not data:
         return None
     top = data[0]
-    return {"lat": float(top["lat"]), "lon": float(top["lon"]), "display_name": top.get("display_name", city)}
+    return {"lat": float(top["lat"]), "lon": float(top["lon"]), "display_name": top.get("display_name", city), "place_type": top.get("addresstype", "")}
 
 
 def _merge_tag_filters(pairs: List[Tuple[str, str]]) -> List[Tuple[str, str]]:

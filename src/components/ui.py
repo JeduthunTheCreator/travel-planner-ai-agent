@@ -73,7 +73,11 @@ def render_itinerary_pretty(itin: Dict[str, Any], allowed: Dict[str, Any]) -> No
         if sources:
             with st.expander("Sources (RAG)", expanded=False):
                 for s in sources[:6]:
-                    st.markdown(f"- `{s.get('chunk_id','')}` — **{s.get('source','')}**")
+                    if s.get("url"):
+                        st.markdown(f"- [{s['source']} on Wikivoyage]({s['url']})")
+                        st.caption(s.get("text", "") + "...")
+                    else:
+                        st.markdown(f"- {s.get('source', '')}")
 
 
 # ============================================================

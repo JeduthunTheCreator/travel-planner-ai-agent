@@ -22,12 +22,14 @@ from config import DEFAULT_MODEL
 from itinerary import (validate_itinerary_poi_ids,
                        repair_itinerary,
                        extract_json,
-                       other_days_unchanged)
+                       other_days_unchanged,
+                       attach_sources)
 from verify import check_and_replace
 from agent import run_trip_agent
 from storage import load_app_state, save_app_state, clear_app_state, append_feedback
 from agent import reset_trace
 from ui import render_trace, render_itinerary_pretty, itinerary_points, itinerary_paths, render_map
+from pois import geocode_city
 
 
 # ============================================================
@@ -159,6 +161,7 @@ Hard rules:
 2) Output MUST be valid JSON (no markdown, no commentary).
 3) Keep each block (morning/afternoon/evening) to 1–2 items max. Prefer concise "why".
 4) For architecture, prefer widely known landmarks, and say in "why" if a building can only be viewed from outside.
+5) In "why" and "notes", write for the traveller. Never mention search results, websites or missing data.
 
 {tool_rules}
 
@@ -178,10 +181,17 @@ JSON schema:
   ]
 }}
 """
+        geo = geocode_city(city, user_agent=user_agent)
+        if not geo:
+            st.error("Couldn't find that place. Check the spelling or try a nearby city.")
+            st.stop()
+        if geo["place_type"] in ("country", "state"):
+            st.warning("That's a whole country or state, so the trip is planned around one central point. A specific city works better (for example, Miami instead of Florida).")
+        st.session_state["matched_place"] = geo["display_name"]
 
         status = st.status("Starting…", expanded=True) if show_steps else None
         try:
-            with st.spinner("Planning…"):
+            with st.spinner(f"Planning for {geo['display_name']}…"):
                 raw, tool_state = run_trip_agent(
                     client=client,
                     model=model,
@@ -216,6 +226,8 @@ JSON schema:
                 st.stop()
 
             itin = check_and_replace(client, model, itin, allowed)
+            itin = attach_sources(itin, tool_state.get("chunks", {}))
+            st.session_state["matched_place"] = tool_state.get("display_name") or geo["display_name"]
             st.session_state["itinerary"] = itin
             st.session_state["allowed_pois"] = allowed
             st.session_state["city_key"] = tool_state.get("city_key", city.strip().lower())
@@ -236,6 +248,8 @@ JSON schema:
 
     if itin and allowed:
         st.divider()
+        if st.session_state.get("matched_place"):
+            st.caption(f"Planning for: {st.session_state['matched_place']}")
         render_itinerary_pretty(itin, allowed)
 
         st.subheader("Map")
@@ -348,6 +362,7 @@ Existing JSON:
                         st.stop()
 
                     itin2 = check_and_replace(client, model, itin2, allowed)
+                    itin2 = attach_sources(itin2, tool_state2.get("chunks", {}), itin)
                     st.session_state["itinerary"] = itin2
                     st.session_state["allowed_pois"] = allowed
                     st.session_state["center"] = tool_state2.get("center", center_prev)
@@ -433,6 +448,7 @@ Existing JSON:
                             st.stop()
 
                         itin3 = check_and_replace(client, model, itin3, allowed)
+                        itin3 = attach_sources(itin3, tool_state3.get("chunks", {}), itin)
                         st.session_state["itinerary"] = itin3
                         st.session_state["allowed_pois"] = allowed
                         st.session_state["center"] = tool_state3.get("center", center_prev)

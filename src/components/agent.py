@@ -10,6 +10,7 @@ from guides import rag_retrieve
 from storage import feedback_boost_map
 from anthropic import Anthropic
 from typing import Any, Dict, Optional, List
+from urllib.parse import quote
 
 
 def tool_search_pois(city: str, interests: List[str], radius_km: float, limit: int, query: str, user_agent: str) -> Dict[str, Any]:
@@ -124,7 +125,13 @@ def call_tool(name: str, args: Dict[str, Any], *, user_agent: str, tool_state: D
                 enabled=rag_enabled,
             )
             for h in result.get("hits", []):
-                tool_state.setdefault("chunks", {})[h["chunk_id"]] = {"source": h.get("source", ""), "score": h.get("score", 0.0)}
+                title = h.get("source", "")
+                tool_state.setdefault("chunks", {})[h["chunk_id"]] = {
+                    "chunk_id": h["chunk_id"],
+                    "source": title,
+                    "url": f"https://en.wikivoyage.org/wiki/{quote(title.replace(' ', '_'))}",
+                    "text": h.get("text", "")[:300],
+                }
             out = json.dumps(result, ensure_ascii=False)
 
         else:
