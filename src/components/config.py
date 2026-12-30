@@ -12,6 +12,7 @@ LOCAL_SAVE = os.getenv("LOCAL_SAVE", "false").lower() == "true"
 APP_STATE_PATH = DATA_DIR / "app_state.json"
 FEEDBACK_PATH = DATA_DIR / "feedback.jsonl"
 
+USER_AGENT = "trip-planner/1.0 (https://github.com/JeduthunTheCreator/travel-planner-ai-agent"
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 WIKIVOYAGE_API = "https://en.wikivoyage.org/w/api.php"

@@ -19,7 +19,7 @@ from datetime import date, timedelta
 from typing import List
 from anthropic import Anthropic
 
-from config import DEFAULT_MODEL, LOCAL_SAVE
+from config import DEFAULT_MODEL, LOCAL_SAVE, USER_AGENT
 from itinerary import (validate_itinerary_poi_ids,
                        repair_itinerary,
                        extract_json,
@@ -90,15 +90,7 @@ with st.sidebar:
     model = st.text_input("Model", value=DEFAULT_MODEL)
     max_steps = st.slider("Max tool steps", min_value=3, max_value=12, value=(5 if fast_mode else 8))
 
-    st.subheader("External API etiquette")
-    user_agent_email = st.text_input(
-        "User-Agent contact (recommended)",
-        value="your-email@example.com",
-        help="Used in User-Agent for Nominatim + Wikivoyage. Put a real email to reduce 403 blocks.",
-    )
-    if user_agent_email.strip().lower() in {"your-email@example.com", "you@example.com", "email@example.com"}:
-        st.warning("Set a real email in User-Agent contact to reduce 403 blocks from public APIs.")
-    user_agent = f"trip-planner-capstone/1.0 ({user_agent_email})"
+    user_agent = USER_AGENT
 
     st.subheader("Map")
     dark_map = st.checkbox("Dark map style", value=False)
