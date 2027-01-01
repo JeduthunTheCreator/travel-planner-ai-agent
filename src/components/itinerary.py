@@ -4,6 +4,7 @@
 import json
 from anthropic import Anthropic
 from typing import Any, Dict, List, Tuple, Optional
+from config import MAX_TOKENS
 
 
 def extract_json(text: str) -> Dict[str, Any]:
@@ -41,7 +42,7 @@ def repair_itinerary(client: Anthropic, model: str, itin: Dict[str, Any], bad: L
     VALID PLACES:
     {json.dumps(valid_places, ensure_ascii=False)}"""
 
-    resp = client.messages.create(model=model, max_tokens=4096, messages=[{"role": "user", "content": prompt}])
+    resp = client.messages.create(model=model, max_tokens=MAX_TOKENS, messages=[{"role": "user", "content": prompt}])
     if resp.stop_reason == "max_tokens":
         raise RuntimeError("Response was cut off; increase max_tokens.")
 

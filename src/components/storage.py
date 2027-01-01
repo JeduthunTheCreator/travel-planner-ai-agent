@@ -4,7 +4,7 @@
 import json
 import time
 import streamlit as st
-from config import DATA_DIR, APP_STATE_PATH, FEEDBACK_PATH, LOCAL_SAVE
+from config import DATA_DIR, APP_STATE_PATH, FEEDBACK_PATH, LOCAL_SAVE, EXAMPLE_PATH, MIN_VOTES
 from typing import Any, Dict
 
 
@@ -51,6 +51,22 @@ def load_app_state() -> None:
     except Exception:
         # If corrupt, ignore
         return
+
+
+def load_example_trip() -> bool:
+    try:
+        state = json.loads(EXAMPLE_PATH.read_text(encoding="utf-8"))
+        if isinstance(state, dict) and state.get("itinerary") and state.get("allowed_pois"):
+            st.session_state["itinerary"] = state["itinerary"]
+            st.session_state["allowed_pois"] = state["allowed_pois"]
+            st.session_state["center"] = state.get("center", {}) or {}
+            st.session_state["matched_place"] = state.get("matched_place", "") or ""
+            st.session_state["trip_start"] = state.get("trip_start", "") or ""
+            st.session_state["city_key"] = state.get("city_key", "") or ""
+            return True
+    except Exception as e:
+        print("DEBUG example trip:", e)
+        return False
 
 
 def clear_app_state() -> None:
@@ -103,6 +119,9 @@ def feedback_boost_map(city_key: str) -> Dict[str, float]:
             neg[poi_id] = neg.get(poi_id, 0) + 1
 
     boost = {}
-    for poi_id in set(list(pos.keys()) + list(neg.keys())):
-        boost[poi_id] = 0.25 * pos.get(poi_id, 0) - 0.35 * neg.get(poi_id, 0)
+    for poi_id in set(pos) | set(neg):
+        ups, downs = pos.get(poi_id, 0), neg.get(poi_id, 0)
+        if ups + downs < MIN_VOTES:
+            continue
+        boost[poi_id] = 0.25 * ups - 0.35 * downs
     return boost

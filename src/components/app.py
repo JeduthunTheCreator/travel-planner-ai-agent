@@ -14,10 +14,12 @@ Trip Planner Capstone (Streamlit-only) with:
 """
 
 import json
+import time
 import streamlit as st
 from datetime import date, timedelta
 from typing import List
 from anthropic import Anthropic
+from anthropic import AuthenticationError
 
 from config import DEFAULT_MODEL, LOCAL_SAVE, USER_AGENT
 from itinerary import (validate_itinerary_poi_ids,
@@ -27,10 +29,10 @@ from itinerary import (validate_itinerary_poi_ids,
                        attach_sources)
 from verify import check_and_replace
 from agent import run_trip_agent
-from storage import load_app_state, save_app_state, clear_app_state, append_feedback
+from storage import load_app_state, load_example_trip, save_app_state, clear_app_state, append_feedback
 from agent import reset_trace
 from ui import render_trace, render_itinerary_pretty, itinerary_points, itinerary_paths, render_map
-from pois import geocode_city
+from pois import geocode_city, format_poi
 
 
 # ============================================================
@@ -47,6 +49,15 @@ def get_anthropic_client() -> Anthropic:
 def maybe_clear_key_after_use() -> None:
     if not st.session_state.get("remember_key", True):
         st.session_state["clear_key_next_run"] = True
+
+
+def show_agent_error(e: Exception) -> None:
+    print("DEBUG agent error:", repr(e))
+    if isinstance(e, AuthenticationError):
+        st.error("Your Claude API key wasn't accepted. Check it in the sidebar and try again.")
+    else:
+        st.error("Something went wrong while planning. Please try again, or choose fewer days.")
+    st.stop()
 
 
 # ============================================================
@@ -119,8 +130,14 @@ with tab1:
         notes = st.text_area("Extra notes", value="Include at least one iconic highlight and one hidden gem.")
 
     generate_clicked = st.button("Generate itinerary", type="primary")
+    if st.button("View example trip"):
+        if load_example_trip():
+            st.rerun()
+        else:
+            st.error("The example trip couldn't be loaded.")
 
     if generate_clicked:
+        started = time.time()
         reset_trace()
         client = get_anthropic_client()
 
@@ -197,6 +214,8 @@ JSON schema:
                     rag_enabled=rag_enabled,
                     status=status,
                 )
+        except Exception as e:
+            show_agent_error(e)
         finally:
             maybe_clear_key_after_use()
             if status is not None:
@@ -231,7 +250,7 @@ JSON schema:
             st.session_state["center"] = tool_state.get("center", {})
 
             save_app_state()
-            st.success("Itinerary saved.")
+            st.success(f"Itinerary ready in {time.time() - started:.0f} seconds.")
 
         except Exception as e:
             st.error(f"Could not parse/validate itinerary JSON: {e}")
@@ -337,6 +356,8 @@ Existing JSON:
                             rag_enabled=rag_enabled,
                             status=status,
                         )
+                except Exception as e:
+                    show_agent_error(e)
                 finally:
                     maybe_clear_key_after_use()
                     if status is not None:
@@ -418,6 +439,8 @@ Existing JSON:
                                 rag_enabled=rag_enabled,
                                 status=status,
                             )
+                    except Exception as e:
+                        show_agent_error(e)
                     finally:
                         maybe_clear_key_after_use()
                         if status is not None:
@@ -471,8 +494,8 @@ with tab3:
     if not itin or not allowed_pois:
         st.info("Generate an itinerary first.")
     else:
-        st.subheader("Vote on places (feeds future ranking)")
-        st.caption("Upvoted POIs get boosted in future search_pois results for the same destination.")
+        st.subheader("Vote on places")
+        st.caption("Votes are shared. Once a place has 3, they affect how it ranks in everyone's future trips.")
 
         referenced: List[str] = []
         for day in itin.get("days", []) or []:
@@ -485,23 +508,29 @@ with tab3:
         if not referenced:
             st.info("No POIs found in itinerary JSON.")
         else:
+            voted = st.session_state.setdefault("voted", {})
+
             for pid in referenced:
                 p = allowed_pois.get(pid, {})
                 name = p.get("name", pid)
-                cat = p.get("category", "")
                 url = p.get("url", "")
+                my_vote = voted.get(pid)
 
                 cols = st.columns([5, 1, 1])
                 with cols[0]:
-                    line = f"**{name}**  \n`{pid}`  \n{cat}"
+                    line = f"**{format_poi(pid, allowed_pois)}**"
                     if url:
-                        line += f"  \n{url}"
+                        line += f"  \n[Visit website]({url})"
                     st.markdown(line)
+                    if my_vote:
+                        st.caption(f"You voted {my_vote}")
 
-                if cols[1].button("👍", key=f"up_{pid}"):
+                if cols[1].button("👍", key=f"up_{pid}", disabled=bool(my_vote)):
                     append_feedback({"city_key": city_key, "poi_id": pid, "vote": "up"})
-                    st.toast(f"Upvoted: {name}")
+                    voted[pid] = "👍"
+                    st.rerun()
 
-                if cols[2].button("👎", key=f"down_{pid}"):
+                if cols[2].button("👎", key=f"down_{pid}", disabled=bool(my_vote)):
                     append_feedback({"city_key": city_key, "poi_id": pid, "vote": "down"})
-                    st.toast(f"Downvoted: {name}")
+                    voted[pid] = "👎"
+                    st.rerun()

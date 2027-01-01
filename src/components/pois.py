@@ -159,4 +159,7 @@ def format_poi(pid: str, allowed: Dict[str, Any]) -> str:
     p = allowed.get(pid) or {}
     name = p.get("name") or pid
     cat = p.get("category") or ""
-    return f"{name} ({cat})" if cat else name
+    label = cat.split(":")[-1].replace("_", " ")
+    if not label or label in ("yes", "other"):
+        return name
+    return f"{name} ({label})"

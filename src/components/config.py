@@ -11,6 +11,7 @@ DATA_DIR = Path("data")
 LOCAL_SAVE = os.getenv("LOCAL_SAVE", "false").lower() == "true"
 APP_STATE_PATH = DATA_DIR / "app_state.json"
 FEEDBACK_PATH = DATA_DIR / "feedback.jsonl"
+EXAMPLE_PATH = Path(__file__).parent / "examples" / "example_trip.json"
 
 USER_AGENT = "trip-planner/1.0 (https://github.com/JeduthunTheCreator/travel-planner-ai-agent"
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
@@ -19,6 +20,8 @@ WIKIVOYAGE_API = "https://en.wikivoyage.org/w/api.php"
 
 DEFAULT_MODEL = "claude-haiku-5-5"
 MAX_TOOL_STEPS_DEFAULT = 5  # faster default
+MAX_TOKENS = 16000
+MIN_VOTES = 3
 
 MAP_STYLE_LIGHT = "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json"
 MAP_STYLE_DARK = "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json"

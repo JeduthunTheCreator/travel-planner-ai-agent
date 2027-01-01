@@ -11,6 +11,7 @@ from storage import feedback_boost_map
 from anthropic import Anthropic
 from typing import Any, Dict, Optional, List
 from urllib.parse import quote
+from config import MAX_TOKENS
 
 
 def tool_search_pois(city: str, interests: List[str], radius_km: float, limit: int, query: str, user_agent: str) -> Dict[str, Any]:
@@ -163,7 +164,7 @@ def run_trip_agent(
             status.update(label=f"Model step {step}/{max_steps}", state="running")
             status.write("Calling model…")
 
-        resp = client.messages.create(model=model, max_tokens=4096, tools=TOOLS, messages=messages)
+        resp = client.messages.create(model=model, max_tokens=MAX_TOKENS, tools=TOOLS, messages=messages)
         if resp.stop_reason == "max_tokens":
             raise RuntimeError("Response was cut off; increase max_tokens.")
         messages.append({"role": "assistant", "content": resp.content})
